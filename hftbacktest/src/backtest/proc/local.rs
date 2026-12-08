@@ -46,6 +46,7 @@ where
     trades: Vec<Event>,
     last_feed_latency: Option<(i64, i64)>,
     last_order_latency: Option<(i64, i64, i64)>,
+    gtx_only: bool,
 }
 
 impl<AT, LM, MD, FM> Local<AT, LM, MD, FM>
@@ -70,7 +71,14 @@ where
             trades: Vec::with_capacity(last_trades_cap),
             last_feed_latency: None,
             last_order_latency: None,
+            gtx_only: false,
         }
+    }
+
+    /// Rejects non-GTX/non-limit requests before sending them to a GTX-only exchange.
+    pub fn gtx_only(mut self, enabled: bool) -> Self {
+        self.gtx_only = enabled;
+        self
     }
 
     pub fn process_recv_order_<const USE_HANDLER: bool, Handler>(
@@ -99,7 +107,9 @@ where
             }
 
             // Processes receiving order response.
-            if order.status == Status::Filled {
+            if order.req != Status::Rejected && order.exec_qty > 0.0
+                && matches!(order.status, Status::Filled | Status::PartiallyFilled)
+            {
                 self.state.apply_fill(&order);
             }
             // Applies the received order response to the local orders.
@@ -153,6 +163,9 @@ where
         time_in_force: TimeInForce,
         current_timestamp: i64,
     ) -> Result<(), BacktestError> {
+        if self.gtx_only && (order_type != OrdType::Limit || time_in_force != TimeInForce::GTX) {
+            return Err(BacktestError::InvalidOrderRequest);
+        }
         if self.orders.contains_key(&order_id) {
             return Err(BacktestError::OrderIdExist);
         }

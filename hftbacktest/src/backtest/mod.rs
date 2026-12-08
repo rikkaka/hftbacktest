@@ -21,7 +21,7 @@ use crate::{
         evs::{EventIntentKind, EventSet},
         models::{LatencyModel, QueueModel},
         order::order_bus,
-        proc::{Local, LocalProcessor, NoPartialFillExchange, PartialFillExchange, Processor},
+        proc::{Local, LocalProcessor, NoPartialFillExchange, PartialFillExchange, Processor, TradeOnlyPartialFillExchange},
         state::State,
     },
     depth::{L2MarketDepth, L3MarketDepth, MarketDepth},
@@ -131,7 +131,7 @@ pub enum ExchangeKind {
     PartialFillExchange,
 }
 
-/// Events allowed to trigger executions in [`NoPartialFillExchange`].
+/// Events allowed to trigger level-2 executions.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MatchingMode {
     /// Match on both order-book updates and trades, including immediate liquidity taking.
@@ -144,7 +144,9 @@ pub enum MatchingMode {
     /// limit price only strictly after a noncrossing reference. Until then, opposing trades
     /// neither fill orders nor advance queues. Book data only initializes queue positions;
     /// depth updates do not advance queues, trigger executions or classify fees.
-    /// Only GTC/GTX limit orders with [`ExchangeKind::NoPartialFillExchange`] are supported.
+    /// NoPartialFillExchange supports GTC/GTX limits. PartialFillExchange selects
+    /// [`TradeOnlyPartialFillExchange`], supporting only GTX limits and a shared conservative
+    /// queue (the builder's per-order queue model is not used in this combination).
     TradeOnly,
 }
 
@@ -280,13 +282,8 @@ where
 
     /// Builds an `Asset`.
     pub fn build(self) -> Result<Asset<dyn LocalProcessor<MD>, dyn Processor, Event>, BuildError> {
-        if self.matching_mode == MatchingMode::TradeOnly
-            && matches!(self.exch_kind, ExchangeKind::PartialFillExchange)
-        {
-            return Err(BuildError::Error(anyhow::anyhow!(
-                "TradeOnly matching requires NoPartialFillExchange"
-            )));
-        }
+        let trade_partial = self.matching_mode == MatchingMode::TradeOnly
+            && matches!(self.exch_kind, ExchangeKind::PartialFillExchange);
         let reader = if self.latency_offset == 0 {
             Reader::builder()
                 .parallel_load(self.parallel_load)
@@ -326,7 +323,7 @@ where
             State::new(asset_type, fee_model),
             self.last_trades_cap,
             order_l2e,
-        );
+        ).gtx_only(trade_partial);
 
         let queue_model = self
             .queue_model
@@ -357,6 +354,15 @@ where
                 })
             }
             ExchangeKind::PartialFillExchange => {
+                if trade_partial {
+                    return Ok(Asset {
+                        local: Box::new(local),
+                        exch: Box::new(TradeOnlyPartialFillExchange::new(
+                            create_depth(), State::new(asset_type, fee_model), order_e2l,
+                        )),
+                        reader,
+                    });
+                }
                 let exch = PartialFillExchange::new(
                     create_depth(),
                     State::new(asset_type, fee_model),

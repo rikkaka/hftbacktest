@@ -460,7 +460,7 @@ fn builder_and_order_bus_preserve_entry_response_and_cancel_latencies() {
                 asset()
                     .exchange(ExchangeKind::PartialFillExchange)
                     .build()
-                    .is_err()
+                    .is_ok()
             );
             let mut hbt = Backtest::builder()
                 .add_asset(asset().build().unwrap())

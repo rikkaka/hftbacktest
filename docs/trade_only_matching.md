@@ -1,7 +1,7 @@
 # Trade-only matching (Rust)
 
-Trade-only matching is opt-in, per asset. It is supported by the level-2
-`NoPartialFillExchange`. The default remains `MatchingMode::BookAndTrade`.
+Trade-only matching is opt-in, per asset. Level-2 full and partial fills are supported.
+The default remains `MatchingMode::BookAndTrade`.
 
 ## Enable it on an exchange
 
@@ -50,10 +50,12 @@ let asset = builder
     .build()?;
 ```
 
-Selecting `PartialFillExchange` together with `TradeOnly` returns a build error.
-This option is not exposed by the level-3 or Python builders.
+For GTX-only partial fills, select `ExchangeKind::PartialFillExchange` together
+with `MatchingMode::TradeOnly`. This constructs `TradeOnlyPartialFillExchange` and
+enables GTX-only validation on the local processor. This option is not exposed by
+the level-3 or Python builders.
 
-## Execution rules
+## Full-fill execution rules
 
 - The **first same-side aggressor trade** after acceptance estimates the opposite
   quote: a buy trade supplies an ask for our buy order; a sell trade supplies a
@@ -97,6 +99,49 @@ This option is not exposed by the level-3 or Python builders.
 Only **GTC and GTX limit orders** are supported. Market, IOC and FOK requests
 return `BacktestError::InvalidOrderRequest`. GTX is initially acknowledged and
 can expire later on its first reference; the recorded book cannot reject it.
+
+## GTX-only partial fills
+
+```rust,ignore
+let asset = builder
+    .exchange(ExchangeKind::PartialFillExchange)
+    .matching_mode(MatchingMode::TradeOnly)
+    .build()?;
+```
+
+For manual asset construction, use `TradeOnlyPartialFillExchange::new(depth,
+state, exchange_bus)` and `Local::new(...).gtx_only(true)`.
+
+- Only GTX limit orders are accepted; GTC, IOC, FOK and market requests return an
+  error at submission. The first same-side reference still expires crossing GTX
+  orders without any execution. Noncrossing orders wait for a strictly later
+  opposing trade. All executions are maker fills at the order limit price.
+- Each trade has a single quantity budget, allocated in price/acceptance-time/id
+  order. Through-price executions are quantity-limited too. Own orders share this
+  budget regardless of their strategy role.
+- At the trade price, external queue quantity is consumed before own orders.
+  External queue positions are initialized from book size on acceptance. Only
+  external quantity actually consumed advances these positions; own fills do not
+  advance the external queue. A shared external queue is charged once per trade,
+  not once per own order. External quantity arriving between own orders can remain
+  between them. A through-price print clears the eligible orders' external queue.
+  The conservative allocation is built in; the builder's per-order QueueModel
+  setting is not used in this combination. Book updates do not advance queues.
+- Each execution emits its incremental `exec_qty`, current `leaves_qty`, and
+  `PartiallyFilled` or `Filled` status. Residual quantities retain their priority
+  and reference confirmation. Quantities must be whole lots; sub-lot trade residue
+  is not rounded up or carried over to a future trade.
+- Modify quantity is the desired remaining quantity at the caller's observed
+  state. Fills not yet visible to that caller are subtracted on arrival. Reductions
+  preserve priority; increases/repricing restart confirmation. Cancel/modify
+  acknowledgements carry zero executed quantity and never book a fill twice.
+- Responses retain the triggering trade timestamp plus response latency. A
+  partial fill while cancellation is in flight is valid; the cancellation removes
+  only the remainder.
+
+This bounds simulated participation in the observed trade flow. It does not
+reconstruct unobserved depth or alter subsequent historical trades to simulate
+market impact. With BBO-only data, initial queues away from the best remain unknown.
 
 ## Fees and remaining book dependence
 

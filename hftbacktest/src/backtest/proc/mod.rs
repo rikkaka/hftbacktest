@@ -1,12 +1,14 @@
 mod local;
 mod nopartialfillexchange;
 mod partialfillexchange;
+mod tradeonlypartialfillexchange;
 
 use std::collections::HashMap;
 
 pub use local::Local;
 pub use nopartialfillexchange::NoPartialFillExchange;
 pub use partialfillexchange::PartialFillExchange;
+pub use tradeonlypartialfillexchange::TradeOnlyPartialFillExchange;
 
 mod l3_local;
 
