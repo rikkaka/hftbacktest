@@ -254,9 +254,9 @@ where
 
     fn clear_inactive_orders(&mut self) {
         self.orders.retain(|_, order| {
-            order.status != Status::Expired
+            order.pending() || (order.status != Status::Expired
                 && order.status != Status::Filled
-                && order.status != Status::Canceled
+                && order.status != Status::Canceled)
         })
     }
 
