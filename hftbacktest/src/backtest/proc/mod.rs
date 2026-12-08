@@ -28,6 +28,14 @@ pub trait LocalProcessor<MD>: Processor
 where
     MD: MarketDepth,
 {
+    /// Processes responses, invoking `handler` once for every raw exchange response.
+    fn process_recv_order_with_handler(
+        &mut self,
+        timestamp: i64,
+        wait_resp_order_id: Option<OrderId>,
+        handler: &mut dyn FnMut(&Order),
+    ) -> Result<bool, BacktestError>;
+
     /// Submits a new order.
     ///
     /// * `order_id` - The unique order ID; there should not be any existing order with the same ID

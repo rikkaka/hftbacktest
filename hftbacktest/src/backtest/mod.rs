@@ -21,21 +21,16 @@ use crate::{
         evs::{EventIntentKind, EventSet},
         models::{LatencyModel, QueueModel},
         order::order_bus,
-        proc::{Local, LocalProcessor, NoPartialFillExchange, PartialFillExchange, Processor, TradeOnlyPartialFillExchange},
+        proc::{
+            Local, LocalProcessor, NoPartialFillExchange, PartialFillExchange, Processor,
+            TradeOnlyPartialFillExchange,
+        },
         state::State,
     },
     depth::{L2MarketDepth, L3MarketDepth, MarketDepth},
     prelude::{
-        Bot,
-        OrdType,
-        Order,
-        OrderId,
-        OrderRequest,
-        Side,
-        StateValues,
-        TimeInForce,
-        UNTIL_END_OF_DATA,
-        WaitOrderResponse,
+        Bot, OrdType, Order, OrderId, OrderRequest, Side, StateValues, TimeInForce,
+        UNTIL_END_OF_DATA, WaitOrderResponse,
     },
     types::{BuildError, ElapseResult, Event, LOCAL_TRADE_EVENT},
 };
@@ -323,7 +318,8 @@ where
             State::new(asset_type, fee_model),
             self.last_trades_cap,
             order_l2e,
-        ).gtx_only(trade_partial);
+        )
+        .gtx_only(trade_partial);
 
         let queue_model = self
             .queue_model
@@ -358,7 +354,9 @@ where
                     return Ok(Asset {
                         local: Box::new(local),
                         exch: Box::new(TradeOnlyPartialFillExchange::new(
-                            create_depth(), State::new(asset_type, fee_model), order_e2l,
+                            create_depth(),
+                            State::new(asset_type, fee_model),
+                            order_e2l,
                         )),
                         reader,
                     });
@@ -664,6 +662,7 @@ impl<MD> BacktestBuilder<MD> {
             exch,
             market_feed_updates: Vec::with_capacity(num_assets),
             market_feed_update_pos: vec![None; num_assets],
+            order_responses: None,
         })
     }
 }
@@ -678,6 +677,16 @@ pub struct Backtest<MD> {
     exch: Vec<BacktestProcessorState<Box<dyn Processor>>>,
     market_feed_updates: Vec<MarketFeedUpdate>,
     market_feed_update_pos: Vec<Option<usize>>,
+    order_responses: Option<Vec<OrderResponse>>,
+}
+
+/// One raw response in local receipt order. `order.exec_qty` is an execution delta,
+/// not a cumulative quantity; only Filled/PartiallyFilled non-rejected responses execute.
+#[derive(Debug, Clone)]
+pub struct OrderResponse {
+    pub asset_no: usize,
+    pub received_ts: i64,
+    pub order: Order,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -804,12 +813,30 @@ where
             evs: EventSet::new(num_assets),
             market_feed_updates: Vec::with_capacity(num_assets),
             market_feed_update_pos: vec![None; num_assets],
+            order_responses: None,
         }
     }
 
     pub fn drain_market_feed_updates(&mut self, out: &mut Vec<MarketFeedUpdate>) {
         out.extend(self.market_feed_updates.drain(..));
         self.market_feed_update_pos.fill(None);
+    }
+
+    /// Enables lossless response buffering from this point onward. Disabled by default.
+    /// Drain regularly; responses are never dropped or coalesced. Disabling drops the buffer.
+    pub fn enable_order_response_buffer(&mut self, enabled: bool) {
+        if enabled {
+            self.order_responses.get_or_insert_with(Vec::new);
+        } else {
+            self.order_responses = None;
+        }
+    }
+
+    /// Appends buffered responses in receipt order, preserving equal-timestamp responses.
+    pub fn drain_order_responses(&mut self, out: &mut Vec<OrderResponse>) {
+        if let Some(responses) = &mut self.order_responses {
+            out.append(responses);
+        }
     }
 
     fn record_market_feed_update(&mut self, update: MarketFeedUpdate) {
@@ -961,9 +988,22 @@ where
                                 } if ev.asset_no == wait_order_asset_no => Some(wait_order_id),
                                 _ => None,
                             };
-                            if local.process_recv_order(ev.timestamp, wait_order_resp_id)?
-                                || wait_order_response == WaitOrderResponse::Any
-                            {
+                            let received = if let Some(responses) = &mut self.order_responses {
+                                local.process_recv_order_with_handler(
+                                    ev.timestamp,
+                                    wait_order_resp_id,
+                                    &mut |order| {
+                                        responses.push(OrderResponse {
+                                            asset_no: ev.asset_no,
+                                            received_ts: ev.timestamp,
+                                            order: order.clone(),
+                                        })
+                                    },
+                                )?
+                            } else {
+                                local.process_recv_order(ev.timestamp, wait_order_resp_id)?
+                            };
+                            if received || wait_order_response == WaitOrderResponse::Any {
                                 timestamp = ev.timestamp;
                                 if WAIT_NEXT_FEED {
                                     result = ElapseResult::OrderResponse;
@@ -1301,27 +1341,20 @@ mod test {
 
     use crate::{
         backtest::{
-            Backtest,
-            DataSource,
+            Backtest, DataSource,
             ExchangeKind::NoPartialFillExchange,
             L2AssetBuilder,
             assettype::LinearAsset,
             data::{Data, DataStream, Reader, StreamPrefetchLimiter},
             models::{
-                CommonFees,
-                ConstantLatency,
-                PowerProbQueueFunc3,
-                ProbQueueModel,
+                CommonFees, ConstantLatency, PowerProbQueueFunc3, ProbQueueModel,
                 TradingValueFeeModel,
             },
         },
         depth::HashMapMarketDepth,
         prelude::{Bot, Event},
         types::{
-            EXCH_EVENT,
-            LOCAL_ASK_DEPTH_EVENT,
-            LOCAL_BID_DEPTH_EVENT,
-            LOCAL_BUY_TRADE_EVENT,
+            EXCH_EVENT, LOCAL_ASK_DEPTH_EVENT, LOCAL_BID_DEPTH_EVENT, LOCAL_BUY_TRADE_EVENT,
             LOCAL_EVENT,
         },
     };

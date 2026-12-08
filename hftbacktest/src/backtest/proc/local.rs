@@ -11,23 +11,10 @@ use crate::{
     },
     depth::{L2MarketDepth, MarketDepth},
     types::{
-        Event,
-        LOCAL_ASK_DEPTH_CLEAR_EVENT,
-        LOCAL_ASK_DEPTH_EVENT,
-        LOCAL_ASK_DEPTH_SNAPSHOT_EVENT,
-        LOCAL_BID_DEPTH_CLEAR_EVENT,
-        LOCAL_BID_DEPTH_EVENT,
-        LOCAL_BID_DEPTH_SNAPSHOT_EVENT,
-        LOCAL_DEPTH_CLEAR_EVENT,
-        LOCAL_EVENT,
-        LOCAL_TRADE_EVENT,
-        OrdType,
-        Order,
-        OrderId,
-        Side,
-        StateValues,
-        Status,
-        TimeInForce,
+        Event, LOCAL_ASK_DEPTH_CLEAR_EVENT, LOCAL_ASK_DEPTH_EVENT, LOCAL_ASK_DEPTH_SNAPSHOT_EVENT,
+        LOCAL_BID_DEPTH_CLEAR_EVENT, LOCAL_BID_DEPTH_EVENT, LOCAL_BID_DEPTH_SNAPSHOT_EVENT,
+        LOCAL_DEPTH_CLEAR_EVENT, LOCAL_EVENT, LOCAL_TRADE_EVENT, OrdType, Order, OrderId, Side,
+        StateValues, Status, TimeInForce,
     },
 };
 
@@ -107,10 +94,14 @@ where
             }
 
             // Processes receiving order response.
-            if order.req != Status::Rejected && order.exec_qty > 0.0
+            if order.req != Status::Rejected
+                && order.exec_qty > 0.0
                 && matches!(order.status, Status::Filled | Status::PartiallyFilled)
             {
                 self.state.apply_fill(&order);
+            }
+            if USE_HANDLER {
+                handler(&order);
             }
             // Applies the received order response to the local orders.
             match self.orders.entry(order.order_id) {
@@ -128,16 +119,10 @@ where
                     } else {
                         local_order.update(&order);
                     }
-                    if USE_HANDLER {
-                        handler(&order);
-                    }
                 }
                 Entry::Vacant(entry) => {
                     if order.req != Status::Rejected {
-                        let order_ = entry.insert(order);
-                        if USE_HANDLER {
-                            handler(order_);
-                        }
+                        entry.insert(order);
                     }
                 }
             }
@@ -153,6 +138,15 @@ where
     MD: MarketDepth + L2MarketDepth,
     FM: FeeModel,
 {
+    fn process_recv_order_with_handler(
+        &mut self,
+        timestamp: i64,
+        wait_resp_order_id: Option<OrderId>,
+        handler: &mut dyn FnMut(&Order),
+    ) -> Result<bool, BacktestError> {
+        self.process_recv_order_::<true, _>(timestamp, wait_resp_order_id, handler)
+    }
+
     fn submit_order(
         &mut self,
         order_id: OrderId,

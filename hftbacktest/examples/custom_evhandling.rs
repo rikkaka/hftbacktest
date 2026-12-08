@@ -2,19 +2,12 @@ use std::collections::HashMap;
 
 use hftbacktest::{
     backtest::{
-        Backtest,
-        BacktestError,
-        DataSource,
+        Backtest, BacktestError, DataSource,
         assettype::{AssetType, LinearAsset},
         data::Reader,
         models::{
-            CommonFees,
-            ConstantLatency,
-            FeeModel,
-            LatencyModel,
-            PowerProbQueueFunc3,
-            ProbQueueModel,
-            TradingValueFeeModel,
+            CommonFees, ConstantLatency, FeeModel, LatencyModel, PowerProbQueueFunc3,
+            ProbQueueModel, TradingValueFeeModel,
         },
         order::order_bus,
         proc::{Local, LocalProcessor, NoPartialFillExchange, Processor},
@@ -45,6 +38,19 @@ where
     MD: MarketDepth + L2MarketDepth,
     FM: FeeModel,
 {
+    fn process_recv_order_with_handler(
+        &mut self,
+        timestamp: i64,
+        wait_resp_order_id: Option<OrderId>,
+        handler: &mut dyn FnMut(&Order),
+    ) -> Result<bool, BacktestError> {
+        self.local
+            .process_recv_order_::<true, _>(timestamp, wait_resp_order_id, |order| {
+                // Add custom response handling here as well as forwarding to the buffer.
+                handler(order);
+            })
+    }
+
     fn submit_order(
         &mut self,
         order_id: OrderId,
@@ -141,11 +147,11 @@ where
         timestamp: i64,
         wait_resp_order_id: Option<OrderId>,
     ) -> Result<bool, BacktestError> {
-        let result = self
-            .local
-            .process_recv_order2(timestamp, wait_resp_order_id, |order| {
-                // todo: Implement logic for handling order response events.
-            })?;
+        let result =
+            self.local
+                .process_recv_order_::<true, _>(timestamp, wait_resp_order_id, |_order| {
+                    // todo: Implement logic for handling order response events.
+                })?;
         Ok(result)
     }
 

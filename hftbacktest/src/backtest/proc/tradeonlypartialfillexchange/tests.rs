@@ -189,6 +189,7 @@ fn local_partial_position_fees_and_cancel_in_flight_are_accounted_once() {
         event(EXCH_BUY_TRADE_EVENT | LOCAL_EVENT, 11, 101.0, 1.0),
         event(EXCH_SELL_TRADE_EVENT | LOCAL_EVENT, 12, 99.0, 2.0),
         event(EXCH_SELL_TRADE_EVENT | LOCAL_EVENT, 20, 99.0, 1.0),
+        event(EXCH_SELL_TRADE_EVENT | LOCAL_EVENT, 20, 99.0, 1.0),
         event(EXCH_SELL_TRADE_EVENT | LOCAL_EVENT, 25, 99.0, 20.0),
         event(EXCH_BID_DEPTH_EVENT | LOCAL_EVENT, 100, 99.0, 5.0),
     ]);
@@ -204,6 +205,10 @@ fn local_partial_position_fees_and_cancel_in_flight_are_accounted_once() {
         .build()
         .unwrap();
     let mut hbt = Backtest::builder().add_asset(asset).build().unwrap();
+    let mut responses = Vec::new();
+    hbt.drain_order_responses(&mut responses);
+    assert!(responses.is_empty());
+    hbt.enable_order_response_buffer(true);
     hbt.elapse(0).unwrap();
     for tif in [TimeInForce::GTC, TimeInForce::IOC, TimeInForce::FOK] {
         assert!(
@@ -224,9 +229,28 @@ fn local_partial_position_fees_and_cancel_in_flight_are_accounted_once() {
     assert_eq!(hbt.orders(0)[&1].status, Status::PartiallyFilled);
     hbt.cancel(0, 1, false).unwrap(); // effective at 24
     hbt.elapse(20).unwrap();
-    assert_eq!(hbt.position(0), 3.0);
-    assert_eq!(hbt.orders(0)[&1].leaves_qty, 2.0);
+    assert_eq!(hbt.position(0), 4.0);
+    assert_eq!(hbt.orders(0)[&1].leaves_qty, 1.0);
     assert_eq!(hbt.orders(0)[&1].status, Status::Canceled);
-    assert!((hbt.state_values(0).fee - 0.3).abs() < 1e-12);
-    assert_eq!(hbt.state_values(0).num_trades, 2);
+    assert!((hbt.state_values(0).fee - 0.4).abs() < 1e-12);
+    assert_eq!(hbt.state_values(0).num_trades, 3);
+    hbt.clear_inactive_orders(None);
+    hbt.drain_order_responses(&mut responses);
+    assert_eq!(responses.len(), 5); // new, three partial executions, cancel
+    assert!(responses.iter().all(|r| r.asset_no == 0));
+    assert_eq!(
+        responses.iter().map(|r| r.received_ts).collect::<Vec<_>>(),
+        [12, 14, 22, 22, 26]
+    );
+    assert_eq!(
+        responses
+            .iter()
+            .map(|r| r.order.exec_qty)
+            .collect::<Vec<_>>(),
+        [0.0, 2.0, 1.0, 1.0, 0.0]
+    );
+    responses.clear();
+    hbt.drain_order_responses(&mut responses);
+    assert!(responses.is_empty());
+    hbt.enable_order_response_buffer(false);
 }
