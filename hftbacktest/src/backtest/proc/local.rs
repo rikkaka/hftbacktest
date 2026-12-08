@@ -117,7 +117,19 @@ where
                             }
                         }
                     } else {
+                        // An unsolicited execution/expiry can precede the response to a newer
+                        // cancel or modify. Keep that request pending until its own reply arrives.
+                        let pending = (local_order.req != Status::None
+                            && order.local_timestamp < local_order.local_timestamp)
+                            .then_some((local_order.req, local_order.price_tick, local_order.qty));
                         local_order.update(&order);
+                        if let Some((req, price_tick, qty)) = pending {
+                            local_order.req = req;
+                            if req == Status::Replaced {
+                                local_order.price_tick = price_tick;
+                                local_order.qty = qty;
+                            }
+                        }
                     }
                 }
                 Entry::Vacant(entry) => {

@@ -182,6 +182,48 @@ fn modification_subtracts_unseen_fills_and_nonfill_responses_carry_no_execution(
 }
 
 #[test]
+fn terminal_fill_does_not_release_a_pending_modify() {
+    let data = Data::from_data(&[
+        event(EXCH_BID_DEPTH_EVENT | LOCAL_EVENT, 0, 99.0, 5.0),
+        event(EXCH_ASK_DEPTH_EVENT | LOCAL_EVENT, 0, 101.0, 5.0),
+        event(EXCH_BUY_TRADE_EVENT | LOCAL_EVENT, 11, 101.0, 1.0),
+        event(EXCH_SELL_TRADE_EVENT | LOCAL_EVENT, 12, 99.0, 2.0),
+        event(EXCH_SELL_TRADE_EVENT | LOCAL_EVENT, 20, 99.0, 3.0),
+        event(EXCH_BID_DEPTH_EVENT | LOCAL_EVENT, 100, 99.0, 5.0),
+    ]);
+    let asset = L2AssetBuilder::new()
+        .data(vec![DataSource::Data(data)])
+        .latency_model(ConstantLatency::new(10, 2))
+        .asset_type(LinearAsset::new(1.0))
+        .fee_model(TradingValueFeeModel::new(CommonFees::new(0.0, 0.0)))
+        .queue_model(RiskAdverseQueueModel::new())
+        .depth(|| HashMapMarketDepth::new(1.0, 1.0))
+        .matching_mode(MatchingMode::TradeOnly)
+        .exchange(ExchangeKind::PartialFillExchange)
+        .build()
+        .unwrap();
+    let mut hbt = Backtest::builder().add_asset(asset).build().unwrap();
+    hbt.elapse(0).unwrap();
+    hbt.submit_buy_order(0, 1, 100.0, 5.0, TimeInForce::GTX, OrdType::Limit, false).unwrap();
+    hbt.elapse(14).unwrap();
+    hbt.modify(0, 1, 98.0, 3.0, false).unwrap();
+    hbt.elapse(8).unwrap();
+    assert_eq!(hbt.position(0), 5.0);
+    hbt.clear_inactive_orders(None);
+    let pending = &hbt.orders(0)[&1];
+    assert_eq!(pending.status, Status::Filled);
+    assert_eq!(pending.req, Status::Replaced);
+    assert_eq!(pending.price(), 98.0);
+    assert_eq!(pending.qty, 3.0);
+    assert_eq!(pending.leaves_qty, 0.0);
+    hbt.elapse(4).unwrap();
+    assert_eq!(hbt.orders(0)[&1].req, Status::None);
+    assert_eq!(hbt.state_values(0).num_trades, 2);
+    hbt.clear_inactive_orders(None);
+    assert!(hbt.orders(0).is_empty());
+}
+
+#[test]
 fn local_partial_position_fees_and_cancel_in_flight_are_accounted_once() {
     let data = Data::from_data(&[
         event(EXCH_BID_DEPTH_EVENT | LOCAL_EVENT, 0, 99.0, 5.0),
@@ -228,7 +270,11 @@ fn local_partial_position_fees_and_cancel_in_flight_are_accounted_once() {
     assert_eq!(hbt.position(0), 2.0);
     assert_eq!(hbt.orders(0)[&1].status, Status::PartiallyFilled);
     hbt.cancel(0, 1, false).unwrap(); // effective at 24
-    hbt.elapse(20).unwrap();
+    hbt.elapse(8).unwrap();
+    assert_eq!(hbt.position(0), 4.0);
+    assert_eq!(hbt.orders(0)[&1].req, Status::Canceled);
+    assert!(!hbt.orders(0)[&1].cancellable());
+    hbt.elapse(12).unwrap();
     assert_eq!(hbt.position(0), 4.0);
     assert_eq!(hbt.orders(0)[&1].leaves_qty, 1.0);
     assert_eq!(hbt.orders(0)[&1].status, Status::Canceled);
