@@ -74,6 +74,7 @@ where
         if self.orders.contains_key(&order.order_id) {
             return Err(BacktestError::OrderIdExist);
         }
+        order.qty = (order.qty / self.depth.lot_size()).round() * self.depth.lot_size();
         order.exch_timestamp = timestamp;
         order.exec_qty = 0.0;
         order.leaves_qty = order.qty;
@@ -121,9 +122,13 @@ where
         };
         // The request specifies remaining quantity at the caller's last observed fill.
         // Executions not yet visible to that caller must not be recreated by the amendment.
-        let unseen_fills = (request.leaves_qty - resting.order.leaves_qty).max(0.0);
-        request.qty = (request.qty - unseen_fills).max(0.0);
-        if request.qty < self.depth.lot_size() * 1e-9 {
+        // Subtract whole-lot counts to avoid cancellation error after partial fills.
+        let lot = self.depth.lot_size();
+        let unseen_lots = ((request.leaves_qty / lot).round()
+            - (resting.order.leaves_qty / lot).round())
+        .max(0.0);
+        request.qty = ((request.qty / lot).round() - unseen_lots).max(0.0) * lot;
+        if request.qty == 0.0 {
             self.ack_cancel(request, timestamp);
             return Ok(());
         }
@@ -207,18 +212,19 @@ where
                 // A through-price print establishes that the external queue was passed.
                 resting.ahead = 0.0;
             }
-            let qty = ((budget / lot + 1e-9).floor() * lot).min(resting.order.leaves_qty);
-            if qty <= 0.0 {
+            let leaves_lots = (resting.order.leaves_qty / lot).round();
+            let fill_lots = (budget / lot + 1e-9).floor().min(leaves_lots);
+            if fill_lots <= 0.0 {
                 continue;
             }
+            let qty = fill_lots * lot;
             budget = (budget - qty).max(0.0);
             let order = &mut resting.order;
             order.exec_qty = qty;
             order.exec_price_tick = order.price_tick;
             order.maker = true;
-            order.leaves_qty = (order.leaves_qty - qty).max(0.0);
-            if order.leaves_qty < lot * 1e-9 {
-                order.leaves_qty = 0.0;
+            order.leaves_qty = (leaves_lots - fill_lots) * lot;
+            if order.leaves_qty == 0.0 {
                 order.status = Status::Filled;
             } else {
                 order.status = Status::PartiallyFilled;

@@ -182,6 +182,48 @@ fn modification_subtracts_unseen_fills_and_nonfill_responses_carry_no_execution(
 }
 
 #[test]
+fn fractional_lots_stay_aligned_across_fills_and_inflight_modifications() {
+    for lot in [0.001, 0.01, 0.1] {
+        for side in [Side::Buy, Side::Sell] {
+            for reprice in [false, true] {
+                let (bus, _) = order_bus(ConstantLatency::new(0, 0));
+                let mut ex = Exchange::new(
+                    HashMapMarketDepth::new(1.0, lot),
+                    State::new(
+                        LinearAsset::new(1.0),
+                        TradingValueFeeModel::new(CommonFees::new(0.0, 0.0)),
+                    ),
+                    bus,
+                );
+                let (reference, trade, reference_px, trade_px) = if side == Side::Buy {
+                    (EXCH_BUY_TRADE_EVENT, EXCH_SELL_TRADE_EVENT, 101.0, 98.0)
+                } else {
+                    (EXCH_SELL_TRADE_EVENT, EXCH_BUY_TRADE_EVENT, 99.0, 102.0)
+                };
+                ex.ack_new(&mut order(1, side, 100, 1_000_000.0 * lot), 1)
+                    .unwrap();
+                ex.process(&event(reference, 2, reference_px, lot)).unwrap();
+                let mut request = ex.orders[&1].order.clone();
+                request.qty = 101.0 * lot;
+                if reprice {
+                    request.price_tick = trade_px as i64;
+                }
+                for ts in 3..103 {
+                    ex.process(&event(trade, ts, trade_px, lot)).unwrap();
+                }
+                ex.ack_modify(&mut request, 103).unwrap();
+                assert_eq!(request.qty, lot);
+                assert_eq!(request.leaves_qty, lot);
+                ex.process(&event(reference, 104, reference_px, lot)).unwrap();
+                ex.process(&event(trade, 105, trade_px, lot)).unwrap();
+                assert!(ex.orders.is_empty());
+                assert!((ex.state.values().trading_volume - 101.0 * lot).abs() < lot * 1e-10);
+            }
+        }
+    }
+}
+
+#[test]
 fn terminal_fill_does_not_release_a_pending_modify() {
     let data = Data::from_data(&[
         event(EXCH_BID_DEPTH_EVENT | LOCAL_EVENT, 0, 99.0, 5.0),
